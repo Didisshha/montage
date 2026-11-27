@@ -14,7 +14,7 @@ src, keep_path, out = sys.argv[1], sys.argv[2], sys.argv[3]
 speed = float(sys.argv[4]) if len(sys.argv) > 4 else 1.2
 keep = json.load(open(keep_path, encoding="utf-8"))
 SR = 48000
-GAP, PAD_IN, PAD_OUT, FADE = 0.20, 0.05, 0.09, 0.006
+GAP, PAD_IN, PAD_OUT, FADE = float(os.environ.get("CUT_GAP", 0.20)), float(os.environ.get("CUT_PAD_IN", 0.05)), float(os.environ.get("CUT_PAD_OUT", 0.09)), 0.006  # CUT_GAP: pauses shorter than this stay
 
 probe = json.loads(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
                                    "stream=r_frame_rate", "-of", "json", src], capture_output=True, check=True).stdout)
@@ -38,9 +38,36 @@ def quiet_near(t, lo, hi):
     return (a + int(np.argmin(db[a:b]))) / 100 if b > a else t
 
 
+def snap_boundary(t, kind, window=0.22):
+    """Put a phrase boundary into a real pause (unvoiced stretch >= 40 ms) near t, never inside a word.
+    kind 'start': leave 60 ms of lead-in before the next onset; 'end': keep 70 ms after the last sound.
+    Returns (time, ok). ok=False -> no pause within the window: the boundary is inside continuous speech."""
+    if os.environ.get("CUT_SNAP", "1") == "0":
+        return t, True
+    a, b = max(int((t - window) * 100), 0), min(int((t + window) * 100), len(voiced) - 1)
+    runs, i = [], a
+    while i <= b:
+        if not voiced[i]:
+            j = i
+            while j <= b and not voiced[j]: j += 1
+            if j - i >= 4: runs.append((i, j))
+            i = j
+        else:
+            i += 1
+    if not runs:
+        return t, False
+    i0, j0 = min(runs, key=lambda r: min(abs(r[0] / 100 - t), abs(r[1] / 100 - t), 0 if r[0] / 100 <= t <= r[1] / 100 else 9))
+    return ((j0 / 100 - 0.06) if kind == "start" else (i0 / 100 + 0.07)), True
+
+
 segs = []  # (first_frame, n_frames, tag)
+BAD = []
 for entry in keep:
-    s, e, tag = entry[:3]
+    s0_, e0_, tag = entry[:3]
+    s, ok1 = snap_boundary(s0_, "start"); e, ok2 = snap_boundary(e0_, "end")
+    if not ok1: BAD.append((s0_, "start")); s = s0_
+    if not ok2: BAD.append((e0_, "end")); e = e0_
+    if s >= e: s, e = s0_, e0_
     if len(entry) > 3 and entry[3] == "all":  # keep the whole range (short/quiet key replies)
         s, e = quiet_near(s, -0.12, 0.05), quiet_near(e, -0.05, 0.12)
         segs.append((int(round(s / FD)), int(round((e - s) / FD)), tag)); continue
@@ -76,6 +103,9 @@ for f0, n, tag in segs:
     if n > 2:
         fixed.append((f0, n, tag))
 segs = fixed
+
+for t_, kind in BAD:
+    print(f"WARNING: {kind} boundary at {t_:.2f}s is inside continuous speech (no pause within 0.22 s): a word may be clipped, move it to a word boundary")
 
 if os.environ.get("CUT_DRY"):
     tot = 0

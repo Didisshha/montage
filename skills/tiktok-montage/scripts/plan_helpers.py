@@ -19,7 +19,12 @@ def align_subs(text, transcript_json):
     import json, difflib, re
     ws = [w for seg in json.load(open(transcript_json, encoding="utf-8")) for w in seg["words"]]
     norm = lambda w: re.sub(r"[«»\"“”.,!?:;…()—–-]", "", w.lower().replace("ё", "е"))
-    canon = [t for t in text.split() if t not in ("—", "–", "-")]
+    canon, dash_after = [], set()
+    for t in text.split():
+        if t in ("—", "–", "-"):
+            if canon: dash_after.add(len(canon) - 1)   # keep the dash: it is glued to the previous word on screen
+        else:
+            canon.append(t)
     A, B = [norm(t) for t in canon], [norm(w["w"]) for w in ws]
     times = [None] * len(canon)
     for op, a1, a2, b1, b2 in difflib.SequenceMatcher(None, A, B, autojunk=False).get_opcodes():
@@ -35,4 +40,4 @@ def align_subs(text, transcript_json):
             prev = next((times[j][1] for j in range(i - 1, -1, -1) if times[j]), 0.0)
             nxt = next((times[j][0] for j in range(i + 1, len(times)) if times[j]), prev + 0.3)
             times[i] = (prev, max(prev + 0.12, min(nxt, prev + 0.35)))
-    return [[round(a, 2), round(b, 2), w] for (a, b), w in zip(times, canon)]
+    return [[round(a, 2), round(b, 2), w + ("\u00a0—" if i in dash_after else "")] for i, ((a, b), w) in enumerate(zip(times, canon))]

@@ -10,7 +10,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 SRC, OUT = sys.argv[1], sys.argv[2]
 FONTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "fonts") + "/"
 W, H, FPS = 1080, 1920, 30000 / 1001
-CREAM, WHITE, LAV, PLUM, RED, GREEN = (0xF6, 0xDC, 0x93), (255, 255, 255), (0xA0, 0x8C, 0xFF), (0x1E, 0x12, 0x38), (0xFF, 0x5C, 0x7A), (0x7C, 0xF2, 0x9A)
+# Palette (the user's words): white, light violet, light yellow. PLUM is only the dark-violet plate behind text.
+CREAM, WHITE, LAV, PLUM = (0xF6, 0xDC, 0x93), (255, 255, 255), (0xC4, 0xB5, 0xFD), (0x1E, 0x12, 0x38)
+RED, GREEN = CREAM, LAV   # legacy names used by older icons/plans: mapped into the palette
 PLAN = json.load(open(sys.argv[3], encoding="utf-8"))
 SFXDIR = sys.argv[4]
 CTA = [tuple(z) for z in PLAN.get("cta", [])]
@@ -142,6 +144,23 @@ def ic_medals_strike(p):
     return f
 
 
+_IMG_CACHE = {}
+
+
+def ic_image(path):
+    """a picture (portrait, book cover, diploma...) fitted into the card with rounded corners"""
+    def f(d, img, box):
+        if path not in _IMG_CACHE:
+            _IMG_CACHE[path] = Image.open(path).convert("RGB")
+        src = _IMG_CACHE[path]
+        x0, y0, x1, y1 = box; pad = 18 * SS; bw, bh = (x1 - x0) - 2 * pad, (y1 - y0) - 2 * pad
+        sc = min(bw / src.width, bh / src.height); nw, nh = int(src.width * sc), int(src.height * sc)
+        im = src.resize((nw, nh), Image.LANCZOS).convert("RGBA")
+        m = Image.new("L", (nw, nh), 0); ImageDraw.Draw(m).rounded_rectangle((0, 0, nw - 1, nh - 1), 18 * SS, fill=255)
+        im.putalpha(m); img.paste(im, (int(x0 + pad + (bw - nw) / 2), int(y0 + pad + (bh - nh) / 2)), im)
+    return f
+
+
 def ic_bigtext(txt, col=CREAM, size=.34):
     def f(d, img, box):
         cx, cy, s = C(box)
@@ -235,9 +254,9 @@ def ic_buoy(ang):
     return f
 
 
-def stamp_img(text, col, size=64, angle=0, maxw=980):
+def stamp_img(text, col, size=64, angle=0, maxw=760, font="UB"):
     d0 = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
-    f, b, sp = fit_font(d0, text, UB, size * SS, (maxw - 60) * SS)
+    f, b, sp = fit_font(d0, text, MR if font == "MR" else UB, size * SS, (maxw - 60) * SS)
     padx, pady = 30 * SS, 20 * SS
     tw, th = b[2] - b[0], b[3] - b[1]
     img = Image.new("RGBA", (tw + 2 * padx, th + 2 * pady), (0, 0, 0, 0)); d = ImageDraw.Draw(img)
@@ -395,6 +414,8 @@ def icon(spec):
     """Returns (make, dynamic). make is an Image (static) or f(seconds_since_in)->Image."""
     k = spec["icon"]; cap = spec.get("caption", ""); bd = col(spec.get("border", "lav"))
     c = lambda drawer: card(drawer, cap, border=bd)
+    if k == "image":
+        return card(ic_image(spec["file"]), cap, w=spec.get("w", 300), h=spec.get("h", 380), border=bd), False
     static = {"uni": ic_uni, "target": ic_target, "pause": ic_pause, "warning": ic_warning, "bigcheck": ic_bigcheck}
     if k in static:
         return c(static[k]), False
@@ -471,12 +492,23 @@ for cd in PLAN.get("cards", []):
 
 for st in PLAN.get("stamps", []):
     ELS.append(El(st["t"], st["out"], st.get("x", 540), st.get("y", 1060),
-                  stamp_img(st["text"], col(st.get("color", "cream")), st.get("size", 72), st.get("angle", 0)),
+                  stamp_img(st["text"], col(st.get("color", "cream")), st.get("size", 72), st.get("angle", 0), st.get("maxw", 760), st.get("font", "UB")),
                   anim="stamp", bob=0, d_in=0.16))
     add_sfx(st["t"] + 0.08, st.get("sfx", "pop_hard"), st.get("gain", -8))
 
+def _fit_lines(tx):
+    fw = tx.get("fit_w"); out = []
+    d0 = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    for l in tx["lines"]:
+        mk = UB if l[1] == "UB" else MR; size = l[2]
+        while fw and size > 14 and d0.textbbox((0, 0), l[0], font=mk(size))[2] > fw:
+            size -= 2
+        out.append((l[0], mk(size), col(l[3])))
+    return out
+
+
 for tx in PLAN.get("texts", []):
-    lines = [(l[0], (UB if l[1] == "UB" else MR)(l[2]), col(l[3])) for l in tx["lines"]]
+    lines = _fit_lines(tx)
     ELS.append(El(tx["t"], tx["out"], tx.get("x", 540), tx.get("y", 1000), text_img(lines, tx.get("align", "center")),
                   anim=tx.get("anim", "pop"), bob=tx.get("bob", 3), d_in=tx.get("d_in", 0.18)))
     add_sfx(tx["t"], tx.get("sfx"), tx.get("gain", -9))
@@ -498,6 +530,7 @@ if PLAN.get("brand"):
     d.text((padx - bb[0], pady - bb[1]), b["text"], font=f, fill=(255, 255, 255, 235))
     a = b.get("alpha", 0.6); im.putalpha(im.split()[3].point(lambda v: int(v * a)))
     ELS.append(El(0, 1e9, 540, b.get("y", 250), im, anim="none", bob=0, d_in=0.001, cta_ok=True))
+    ELS[-1].no_safe = True  # the brand plate is meant to sit at the top
 
 
 # --- word-by-word subtitles (Rubik SemiBold, white; highlighted words in cream)
@@ -578,6 +611,46 @@ for e in PLAN.get("sfx", []):
     add_sfx(e[0], e[1], e[2])
 
 ELS.sort(key=lambda e: e.anim == "subpop")  # subtitles are always the top layer
+
+
+def safe_report():
+    """TikTok safe zones on the 1080x1920 output + speaker faces. Flags overlays that break them."""
+    Z = PLAN.get("safe", {"top": 250, "bottom": 1560, "left": 40, "right": 1040, "btn_x": 900, "btn_y": 760})
+    faces = json.load(open(PLAN["faces"])) if PLAN.get("faces") else []
+    FR = [tuple(f) for f in PLAN.get("framing", [])]
+    bad = []
+    for el in ELS:
+        if el.anim == "subpop" or getattr(el, "no_safe", False):
+            continue
+        for t in (el.t_in + 0.4, (el.t_in + min(el.t_out, el.t_in + 60)) / 2):
+            if t >= el.t_out + 0.1:
+                continue
+            im = el.make(0.5) if el.dyn else el.make
+            w, h = im.size
+            bb = Image.fromarray(((np.asarray(im)[..., 3] > 70) * 255).astype(np.uint8)).getbbox() or (0, 0, w, h)   # visible part, no soft shadow
+            x0, y0, x1, y1 = el.cx - w / 2 + bb[0], el.cy - h / 2 + bb[1], el.cx - w / 2 + bb[2], el.cy - h / 2 + bb[3]
+            why = []
+            if y0 < Z["top"]: why.append(f"top band (y0={y0:.0f})")
+            if y1 > Z["bottom"]: why.append(f"bottom band (y1={y1:.0f})")
+            if x0 < Z["left"] or x1 > Z["right"]: why.append("side margin")
+            if x1 > Z["btn_x"] and y1 > Z["btn_y"]: why.append("TikTok buttons (right-bottom)")
+            f = next((f for f in FR if f[0] <= t < f[1]), None)
+            s_ = (f[2] + f[3]) / 2 if f else 1.0; ax, ay = (f[5] if f and len(f) > 5 else PLAN.get("anchor", [540, 720]))
+            fs = next((fb for tt, fb in reversed(faces) if tt <= t), []) if faces else []
+            for fx, fy, fw, fh, sc in fs:
+                if sc < 0.75 or fy > 1000: continue
+                cx_, cy_ = ax + s_ * (fx - ax), ay + s_ * (fy - ay)
+                if cx_ < -10 or cx_ > 1090:      # face is outside the frame at this zoom: nothing to protect
+                    continue
+                hw, up, dn = 0.70 * fw * s_, 0.90 * fw * s_, 0.65 * fw * s_    # head incl. hair, from the detector box
+                if x0 < cx_ + hw and x1 > cx_ - hw and y0 < cy_ + dn and y1 > cy_ - up:
+                    why.append(f"covers a face at t={t:.1f}")
+            if why: bad.append((round(el.t_in, 2), round(el.cx), round(el.cy), "; ".join(sorted(set(why)))))
+    for b in sorted(set(bad)): print("SAFE-ZONE WARNING t=%s centre=(%s,%s): %s" % b)
+    print(f"safe-zone check: {len(set(bad))} warning(s)")
+
+
+safe_report()
 FRAMING = [tuple(f) for f in PLAN.get("framing", [])]
 SHAKES = PLAN.get("shakes", [])
 FLASHES = PLAN.get("flashes", [])
