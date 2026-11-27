@@ -254,7 +254,62 @@ def ic_buoy(ang):
     return f
 
 
+PLAIN = PLAN.get("style", "plate") == "plain"   # "plain": no plates anywhere, text + soft shadow only (user's v3 brief)
+
+
+def plain_text(text, col, size=64, maxw=760, font="UB", align="center", shadow=(14, 0.75, (3, 6))):
+    """text only, no plate: auto-fitted to maxw, soft black shadow for legibility"""
+    d0 = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    f, b, sp = fit_font(d0, text, MR if font == "MR" else UB, size * SS, maxw * SS)
+    pad = 8 * SS
+    img = Image.new("RGBA", (b[2] - b[0] + 2 * pad, b[3] - b[1] + 2 * pad), (0, 0, 0, 0)); d = ImageDraw.Draw(img)
+    d.multiline_text((pad - b[0], pad - b[1]), text, font=f, fill=col + (255,), align=align, spacing=sp)
+    img = img.resize((img.width // SS, img.height // SS), Image.LANCZOS)
+    return shadowed(img, blur=shadow[0], alpha=shadow[1], off=shadow[2])
+
+
+def rich_img(lines, maxw=900, align="center", gap=10, shadow=(14, 0.75, (3, 6))):
+    """several lines, each [text, font, size, color] (color may differ per line); no plate"""
+    ims = [plain_text(t, col(c), s, maxw, f, align, shadow=(0, 0, (0, 0))) for t, f, s, c in lines]
+    w = max(i.width for i in ims); h = sum(i.height for i in ims) + gap * (len(ims) - 1)
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0)); y = 0
+    for i in ims:
+        x = 0 if align == "left" else (w - i.width) // 2
+        img.alpha_composite(i, (x, y)); y += i.height + gap
+    return shadowed(img, blur=shadow[0], alpha=shadow[1], off=shadow[2])
+
+
+def photo_img(path, h=420, caption=None, border=8):
+    """a picture with a thin white edge and a soft shadow (no card plate); optional caption under it"""
+    ph = Image.open(path).convert("RGB"); r = h / ph.height
+    ph = ph.resize((max(1, int(ph.width * r)), h), Image.LANCZOS)
+    im = Image.new("RGBA", (ph.width + 2 * border, ph.height + 2 * border), WHITE + (255,)); im.paste(ph, (border, border))
+    if caption:
+        cap = plain_text(caption, WHITE, 40, max(im.width + 120, 300), "MR", shadow=(0, 0, (0, 0)))
+        out = Image.new("RGBA", (max(im.width, cap.width), im.height + 10 + cap.height), (0, 0, 0, 0))
+        out.alpha_composite(im, ((out.width - im.width) // 2, 0)); out.alpha_composite(cap, ((out.width - cap.width) // 2, im.height + 10))
+        im = out
+    return shadowed(im, blur=16, alpha=0.6, off=(4, 8))
+
+
+def score_img(marks, size=54, gap=16):
+    """a row of boxes like the chalkboard's: 'v' = tick (yellow), 'x' = cross (violet), '' = empty"""
+    n = len(marks); s = size * SS; g = gap * SS; lw = 5 * SS
+    img = Image.new("RGBA", (n * s + (n - 1) * g + 2 * lw, s + 2 * lw), (0, 0, 0, 0)); d = ImageDraw.Draw(img)
+    for i, m in enumerate(marks):
+        x0, y0 = lw + i * (s + g), lw
+        d.rounded_rectangle((x0, y0, x0 + s, y0 + s), 8 * SS, outline=WHITE + (255,), width=lw)
+        if m == "v":
+            d.line((x0 + s * .2, y0 + s * .52, x0 + s * .42, y0 + s * .74, x0 + s * .82, y0 + s * .24), fill=CREAM + (255,), width=int(lw * 1.6), joint="curve")
+        elif m == "x":
+            d.line((x0 + s * .25, y0 + s * .25, x0 + s * .75, y0 + s * .75), fill=LAV + (255,), width=int(lw * 1.5))
+            d.line((x0 + s * .75, y0 + s * .25, x0 + s * .25, y0 + s * .75), fill=LAV + (255,), width=int(lw * 1.5))
+    return shadowed(img.resize((img.width // SS, img.height // SS), Image.LANCZOS), blur=10, alpha=0.7)
+
+
 def stamp_img(text, col, size=64, angle=0, maxw=760, font="UB"):
+    if PLAIN:
+        return plain_text(text, col, size, maxw, font)
     d0 = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
     f, b, sp = fit_font(d0, text, MR if font == "MR" else UB, size * SS, (maxw - 60) * SS)
     padx, pady = 30 * SS, 20 * SS
@@ -322,6 +377,12 @@ def place(frame_f, el, t):
         dx = (1 - ease_cubic(a_in)) * 500
     elif el.anim == "slide_u":
         dy = (1 - ease_cubic(a_in)) * 900
+    elif el.anim == "rise":      # glides up 70 px while fading in
+        dy = (1 - ease_cubic(a_in)) * 70
+    elif el.anim == "drop":      # falls 70 px into place
+        dy = -(1 - ease_cubic(a_in)) * 70
+    elif el.anim == "grow":      # gentle zoom-in from 92 %
+        sc = 0.92 + 0.08 * ease_cubic(a_in)
     elif el.anim == "subpop":
         sc = 0.85 + 0.15 * ease_back(a_in); alpha = min(1.0, a_in * 4) * (1 - a_out)
     sc *= 1 - 0.35 * a_out
@@ -472,15 +533,20 @@ def header_img(n, l1, l2):
     img = Image.new("RGBA", (W_, H_), (0, 0, 0, 0)); d = ImageDraw.Draw(img)
     d.text((-bn[0], (H_ - nh) / 2 - bn[1]), str(n), font=fn, fill=LAV + (255,))
     px, py = nw + 18 * SS, (H_ - ph) / 2
-    d.rounded_rectangle((px, py, px + pw, py + ph), 26 * SS, fill=PLUM + (215,))
+    if not PLAIN:
+        d.rounded_rectangle((px, py, px + pw, py + ph), 26 * SS, fill=PLUM + (215,))
+    else:
+        padx = 4 * SS
     d.text((px + padx - b1[0], py + pady - b1[1]), l1, font=f1, fill=WHITE + (255,))
     d.text((px + padx - b2[0], py + pady + lh + gap - b2[1]), l2, font=f2, fill=CREAM + (255,))
-    return shadowed(img.resize((W_ // SS, H_ // SS), Image.LANCZOS))
+    return shadowed(img.resize((W_ // SS, H_ // SS), Image.LANCZOS), **({"blur": 14, "alpha": 0.75, "off": (3, 6)} if PLAIN else {}))
 
 
 for h in PLAN.get("headers", []):
     im = header_img(h["n"], h["l1"], h["l2"])
-    ELS.append(El(h["t"], h["out"], HX + im.width / 2, HY + im.height / 2, im, anim="slide_l", bob=0, d_in=0.3))
+    hx, hy = h.get("pos", (HX, HY))
+    ELS.append(El(h["t"], h["out"], hx + im.width / 2, hy + im.height / 2, im, anim=h.get("anim", "slide_l"), bob=0, d_in=0.3))
+    ELS[-1].behind = h.get("behind", False)
     add_sfx(max(h["t"] - 0.1, 0), h.get("sfx_in", "swoosh_fast"), -9)
     add_sfx(h["t"] + 0.02, h.get("sfx_hit", "zoom_impact"), -8)
 
@@ -493,8 +559,26 @@ for cd in PLAN.get("cards", []):
 for st in PLAN.get("stamps", []):
     ELS.append(El(st["t"], st["out"], st.get("x", 540), st.get("y", 1060),
                   stamp_img(st["text"], col(st.get("color", "cream")), st.get("size", 72), st.get("angle", 0), st.get("maxw", 760), st.get("font", "UB")),
-                  anim="stamp", bob=0, d_in=0.16))
+                  anim=st.get("anim", "stamp"), bob=0, d_in=st.get("d_in", 0.16)))
+    ELS[-1].behind = st.get("behind", False)
     add_sfx(st["t"] + 0.08, st.get("sfx", "pop_hard"), st.get("gain", -8))
+
+for rt in PLAN.get("rich", []):     # multi-line plain text: lines = [[text, "UB"|"MR", size, color], ...]
+    ELS.append(El(rt["t"], rt["out"], rt.get("x", 540), rt.get("y", 1000), rich_img(rt["lines"], rt.get("maxw", 900), rt.get("align", "center")),
+                  anim=rt.get("anim", "rise"), bob=0, d_in=rt.get("d_in", 0.3)))
+    ELS[-1].behind = rt.get("behind", False)
+    add_sfx(rt["t"], rt.get("sfx"), rt.get("gain", -24))
+
+for ph in PLAN.get("photos", []):   # pictures (portraits, covers) without a card plate
+    ELS.append(El(ph["t"], ph["out"], ph["x"], ph["y"], photo_img(ph["file"], ph.get("h", 420), ph.get("caption")),
+                  anim=ph.get("anim", "pop"), bob=ph.get("bob", 3), d_in=ph.get("d_in", 0.28)))
+    ELS[-1].behind = ph.get("behind", False)
+    add_sfx(ph["t"], ph.get("sfx"), ph.get("gain", -24))
+
+for sc in PLAN.get("scores", []):   # tally boxes, e.g. ["x", "x", "v", ""]
+    ELS.append(El(sc["t"], sc["out"], sc.get("x", 540), sc.get("y", 330), score_img(sc["marks"], sc.get("size", 54)),
+                  anim=sc.get("anim", "none"), bob=0, d_in=sc.get("d_in", 0.2)))
+    add_sfx(sc["t"], sc.get("sfx"), sc.get("gain", -24))
 
 def _fit_lines(tx):
     fw = tx.get("fit_w"); out = []
@@ -511,6 +595,7 @@ for tx in PLAN.get("texts", []):
     lines = _fit_lines(tx)
     ELS.append(El(tx["t"], tx["out"], tx.get("x", 540), tx.get("y", 1000), text_img(lines, tx.get("align", "center")),
                   anim=tx.get("anim", "pop"), bob=tx.get("bob", 3), d_in=tx.get("d_in", 0.18)))
+    ELS[-1].behind = tx.get("behind", False)
     add_sfx(tx["t"], tx.get("sfx"), tx.get("gain", -9))
 
 for sp in PLAN.get("sparkles", []):
@@ -526,7 +611,7 @@ if PLAN.get("brand"):
     d0 = ImageDraw.Draw(Image.new("RGBA", (1, 1))); bb = d0.textbbox((0, 0), b["text"], font=f)
     padx, pady = 30, 14
     im = Image.new("RGBA", (bb[2] - bb[0] + 2 * padx, bb[3] - bb[1] + 2 * pady), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
-    d.rounded_rectangle((0, 0, im.width - 1, im.height - 1), im.height // 2, fill=PLUM + (150,))
+    d.rounded_rectangle((0, 0, im.width - 1, im.height - 1), im.height // 2, fill=(LAV + (120,)) if PLAIN else (PLUM + (150,)))
     d.text((padx - bb[0], pady - bb[1]), b["text"], font=f, fill=(255, 255, 255, 235))
     a = b.get("alpha", 0.6); im.putalpha(im.split()[3].point(lambda v: int(v * a)))
     ELS.append(El(0, 1e9, 540, b.get("y", 250), im, anim="none", bob=0, d_in=0.001, cta_ok=True))
@@ -702,6 +787,39 @@ def flash_at(t):
     return 0.0
 
 
+BEHIND = [el for el in ELS if getattr(el, "behind", False)]
+FRONT = [el for el in ELS if not getattr(el, "behind", False)]
+_SEG, _MPREV = None, [None, -9]
+
+
+def person_mask(src_frame, t, n):
+    """soft person mask on the OUTPUT frame: MediaPipe multiclass selfie segmenter on the source frame
+    (rows above PLAN["mask_top"] ignored: portraits on the wall), smoothed over time, warped like the picture."""
+    global _SEG
+    if _SEG is None:
+        import mediapipe as mp
+        from mediapipe.tasks.python import vision, BaseOptions
+        _SEG = (mp, vision.ImageSegmenter.create_from_options(vision.ImageSegmenterOptions(
+            base_options=BaseOptions(model_asset_path=PLAN["seg_model"]), output_confidence_masks=True)))
+    mp, seg = _SEG
+    r = seg.segment(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(src_frame[..., ::-1])))
+    cm = r.confidence_masks
+    m = 1.0 - cm[0].numpy_view() if len(cm) > 1 else cm[0].numpy_view()   # multiclass: class 0 = background
+    m = cv2.resize(np.ascontiguousarray(m, dtype=np.float32), (SW, SH))
+    m[:int(PLAN.get("mask_top", 0) * SH / H)] = 0
+    m = np.clip((m - 0.35) / 0.3, 0, 1)
+    if _MPREV[0] is not None and n - _MPREV[1] == 1:
+        m = 0.6 * m + 0.4 * _MPREV[0]
+    _MPREV[0], _MPREV[1] = m, n
+    m = cv2.GaussianBlur(m, (0, 0), 2.0)
+    s = scale_at(t)
+    if abs(s - 1) > 1e-4 or SW != W:
+        k = s * W / SW; ax, ay = anchor_at(t); dx, dy = (0.0, 0.0) if in_cta(t) else shake_at(t, n % 4000)
+        M = np.array([[k, 0, ax * (1 - s) + dx], [0, k, ay * (1 - s) + dy]], np.float32)
+        m = cv2.warpAffine(m, M, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+    return m[..., None]
+
+
 probe = json.loads(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
                                    "stream=width,height,r_frame_rate:stream_side_data=rotation", "-of", "json", SRC],
                                   capture_output=True, check=True).stdout)["streams"][0]
@@ -779,7 +897,14 @@ while True:
     fr = transform(np.frombuffer(buf, np.uint8).reshape(SH, SW, 3), t, n % 4000)
     place.base = fr
     ff = None
-    for el in ELS:
+    act_b = [el for el in BEHIND if el.t_in <= t < el.t_out + 0.2]
+    if act_b:
+        for el in act_b:
+            ff = place(ff, el, t)
+        if ff is not None:
+            m = person_mask(np.frombuffer(buf, np.uint8).reshape(SH, SW, 3), t, n)
+            ff = ff * (1 - m) + fr.astype(np.float32) * m
+    for el in FRONT:
         ff = place(ff, el, t)
     fl = flash_at(t)
     if fl > 0:
